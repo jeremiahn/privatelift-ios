@@ -10,6 +10,11 @@ final class WatchConnectivityManager: NSObject, WCSessionDelegate {
     private var session: WCSession?
     private var modelContext: ModelContext?
     private var isObserverSetup = false
+    /// Sets that arrived before the store was open (e.g. a background launch before first unlock).
+    /// WatchConnectivity treats a transfer as delivered once the delegate returns, so dropping it loses the set.
+    // ponytail: memory only; if iOS ends the process before the store opens these are lost.
+    // Upgrade path: append to a file with FileProtectionType.none and replay it in configure(context:).
+    @MainActor private var pendingWatchSets: [[String: Any]] = []
 
     private override init() {
         super.init()
@@ -25,6 +30,9 @@ final class WatchConnectivityManager: NSObject, WCSessionDelegate {
         self.modelContext = context
         setupObserver()
         Task { @MainActor in
+            let pending = pendingWatchSets
+            pendingWatchSets.removeAll()
+            for set in pending { saveSetFromWatch(set) }
             sendUserDataToWatch()
         }
     }
@@ -154,7 +162,8 @@ final class WatchConnectivityManager: NSObject, WCSessionDelegate {
     @MainActor
     private func saveSetFromWatch(_ message: [String: Any]) {
         guard let context = modelContext else {
-            debugLog("WatchConnectivityManager Error: modelContext is nil")
+            debugLog("WatchConnectivityManager: store not open yet; holding set until it is")
+            pendingWatchSets.append(message)
             return
         }
         guard let exercise = message["exercise"] as? String else {
